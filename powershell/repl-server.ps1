@@ -755,7 +755,8 @@ function Get-ReplApropos($p) {
     $pattern = '*' + [System.Management.Automation.WildcardPattern]::Escape([string]$p.pattern) + '*'
     $found = [System.Collections.Generic.List[string]]::new()
     $seen = @{}
-    foreach ($command in (Get-Command -Name $pattern -ErrorAction SilentlyContinue)) {
+    # by name only, and no program files from PATH
+    foreach ($command in (Get-Command -Name $pattern -CommandType Function, Filter, Cmdlet, Alias -ErrorAction SilentlyContinue)) {
         if ($found.Count -ge 500) { break }
         if (-not $seen.ContainsKey($command.Name)) { $seen[$command.Name] = $true; $found.Add([string]$command.Name) }
     }

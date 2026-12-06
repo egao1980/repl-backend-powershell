@@ -126,6 +126,16 @@ that already exited are dropped. → NIL"
     (process-protocol:process-error () nil))
   (reap-process process))
 
+(defun delete-file-when-free (path &optional (seconds 3))
+  "Delete the file at PATH, trying for SECONDS: on Windows a process that
+just died holds its files a moment longer. → true when the file is gone"
+  (loop with deadline = (deadline-after seconds)
+        do (handler-case (uiop:delete-file-if-exists path)
+             (file-error () nil))
+           (unless (probe-file path) (return t))
+           (when (> (get-internal-real-time) deadline) (return nil))
+           (sleep 0.05)))
+
 (defun temporary-file (stamp type)
   (merge-pathnames (format nil "repl-powershell-~A.~A" stamp type) (uiop:temporary-directory)))
 
@@ -173,10 +183,10 @@ CONNECTION-LOG-FILE; the session's output is captured over the wire."
                    (when (> (get-internal-real-time) deadline)
                      (fail (format nil "no helper port after ~D s" timeout)))
                    (sleep 0.02)))
-            (uiop:delete-file-if-exists port-file)
+            (delete-file-when-free port-file)
             (unless connected
               (kill-process process)
-              (uiop:delete-file-if-exists log-file))))))))
+              (delete-file-when-free log-file))))))))
 
 (defmethod repl-disconnect ((conn powershell-connection) &key kill)
   "Close CONN. A spawned helper exits when its client leaves; with KILL it is
@@ -188,5 +198,5 @@ killed with everything it started."
           (kill-process process)
           (reap-process process))))
   (when (connection-log-file conn)
-    (uiop:delete-file-if-exists (connection-log-file conn)))
+    (delete-file-when-free (connection-log-file conn)))
   conn)
