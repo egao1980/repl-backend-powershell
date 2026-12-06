@@ -3,7 +3,7 @@
   :description "PowerShell backend for repl-protocol: a live PowerShell session (eval, debugger, inspector, look-up, trace)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ((:version "repl-protocol" "0.4.0")
+  :depends-on ((:version "repl-protocol" "0.4.1")
                (:version "process-protocol" "0.4.0")
                "json-protocol"
                "json-backend-jzon"
@@ -22,7 +22,8 @@
   :in-order-to ((test-op (test-op "repl-backend-powershell/tests"))))
 
 (defsystem "repl-backend-powershell/tests"
-  :depends-on ("repl-backend-powershell" "repl-protocol/conformance" "process-backend-uiop" "rove")
+  :depends-on ("repl-backend-powershell" "repl-protocol/conformance" "process-backend-uiop" "rove"
+               (:feature :sbcl (:require "sb-introspect")))
   :pathname "tests"
   :serial t
   :components ((:file "package")

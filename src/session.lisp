@@ -100,7 +100,7 @@ the session added."
        (in-stop conn :frame-locals "frame-locals" (cons "frame" frame))))
 
 (defmethod repl-frame-source ((conn powershell-connection) frame)
-  (parse-location (in-stop conn :frame-source "frame-source" (cons "frame" frame))))
+  (json-location (in-stop conn :frame-source "frame-source" (cons "frame" frame))))
 
 (defmethod repl-eval-in-frame ((conn powershell-connection) frame string
                                &key package context (timeout *repl-timeout*))
@@ -221,7 +221,7 @@ is not used: PowerShell steps from where it stopped."
   "Where function NAME was defined: file and line when it came from a file."
   (map 'list (lambda (entry)
                (make-instance 'xref-entry :name (jget entry "name")
-                                          :location (parse-location entry)))
+                                          :location (json-location entry)))
        (look-up conn "find-definitions" name package context)))
 
 (defmethod repl-macroexpand ((conn powershell-connection) string &key package context all)

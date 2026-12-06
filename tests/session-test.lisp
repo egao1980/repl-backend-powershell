@@ -2,6 +2,21 @@
 
 ;;; What the conformance suite does not ask: PowerShell's own behaviour.
 
+;;; The package uses REPL-PROTOCOL, so a DEFUN under one of its exported names
+;;; replaces the protocol's function for every backend in the image.
+(deftest protocol-functions-left-alone
+  (let ((own (asdf:system-source-directory "repl-backend-powershell")))
+    (do-external-symbols (symbol '#:repl-protocol)
+      (when (and (fboundp symbol)
+                 (not (typep (fdefinition symbol) 'generic-function))
+                 (not (macro-function symbol)))
+        (let ((file #+sbcl (let ((source (sb-introspect:find-definition-source (fdefinition symbol))))
+                             (sb-introspect:definition-source-pathname source))
+                    #-sbcl nil))
+          (when file
+            (ng (uiop:subpathp (translate-logical-pathname file) own)
+                (format nil "~(~A~) is not defined here" symbol))))))))
+
 (deftest eval-values
   (with-session (conn)
     (testing "one printed string per output object"
@@ -504,7 +519,14 @@
     (testing "apropos"
       (ok (member "Get-Documented" (repl-apropos conn "et-Docum") :test #'equal))
       (ok (member "$lookedUp" (repl-apropos conn "lookedU") :test #'equal))
-      (ok (null (repl-apropos conn "no-such-thing-zz-qq"))))
+      (ok (null (repl-apropos conn "no-such-thing-zz-qq")))
+      (let ((program (file-namestring (program-path (first *powershell-command*)))))
+        (ng (member program (repl-apropos conn (pathname-name program)) :test #'string-equal)
+            "no program files from PATH"))
+      (repl-eval conn "function Get-Ratio { 1 }")
+      (ok (every (lambda (name) (search "ratio" name :test #'char-equal)) (repl-apropos conn "Ratio"))
+          "only names that contain the text")
+      (ok (member "Get-Ratio" (repl-apropos conn "Ratio") :test #'equal)))
     (testing "find definitions"
       (let ((found (repl-find-definitions conn "Get-Documented")))
         (ok (= (length found) 1))

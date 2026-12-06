@@ -79,6 +79,17 @@ has none (Windows PowerShell 5.1)."
            (when (> (get-internal-real-time) deadline) (return nil))
            (sleep 0.02)))
 
+(defun delete-directory-when-free (directory &optional (seconds 5))
+  "Delete DIRECTORY and what is in it. On Windows a process that was just
+killed holds its files a moment longer, so try for SECONDS."
+  (loop with deadline = (+ (get-internal-real-time) (* seconds internal-time-units-per-second))
+        do (handler-case
+               (return (uiop:delete-directory-tree directory :validate t
+                                                             :if-does-not-exist :ignore))
+             (file-error (e)
+               (when (> (get-internal-real-time) deadline) (error e))
+               (sleep 0.1)))))
+
 (defmacro with-temporary-directory ((directory) &body body)
   `(let ((,directory (uiop:ensure-directory-pathname
                       (uiop:merge-pathnames*
@@ -87,7 +98,7 @@ has none (Windows PowerShell 5.1)."
                        (uiop:temporary-directory)))))
      (ensure-directories-exist ,directory)
      (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,directory :validate t :if-does-not-exist :ignore))))
+       (delete-directory-when-free ,directory))))
 
 (defun write-file (path text)
   (with-open-file (out path :direction :output :if-exists :supersede :external-format :utf-8)

@@ -6,7 +6,7 @@ PowerShell backend for [`repl-protocol`](https://github.com/egao1980/repl-protoc
 - The PowerShell side is one file, `powershell/repl-server.ps1`. It needs no modules. It does for PowerShell what Swank does for Lisp.
 - Lisp and the helper talk over a loopback TCP socket, one JSON object per line (`json-protocol` with jzon, `io-socket`). The helper writes its port and a random token to a private file; the first message must carry the token.
 - Your code runs in its own runspace inside the helper, so the helper can stop it, watch its debugger and collect its output.
-- Alpha: the API follows repl-protocol 0.4.0, which is new as well.
+- Alpha: the API follows repl-protocol 0.4.1, which is new as well.
 
 ```lisp
 (asdf:load-system "repl-backend-powershell")
