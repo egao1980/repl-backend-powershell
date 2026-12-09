@@ -1,7 +1,7 @@
 (defsystem "repl-backend-powershell"
   :version "0.1.0"
   :description "PowerShell backend for repl-protocol: a live PowerShell session (eval, debugger, inspector, look-up, trace)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "repl-protocol" "0.4.1")
                (:version "process-protocol" "0.4.0")
