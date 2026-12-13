@@ -51,7 +51,12 @@
         :apropos '("ConformanceS" "Get-ConformanceS")
         :macroexpand '("gci" "Get-ChildItem")
         :trace '("Get-ConformanceR" "Get-ConformanceR" "Get-ConformanceR returned")
-        :trace-all '("Get-ConformanceR" "Get-ConformanceR"))
+        :trace-all '("Get-ConformanceR" "Get-ConformanceR")
+        :concurrent
+        (lambda (i)
+          (list (format nil "Write-Host 'c~D-out'; ~D * 7" i i)
+                (format nil "~D" (* i 7))
+                (format nil "c~D-out" i))))
   "Phrases for a PowerShell session.")
 
 (defparameter *base-capabilities*
