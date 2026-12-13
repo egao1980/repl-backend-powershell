@@ -115,7 +115,7 @@ pwsh -NoProfile -File powershell/repl-server.ps1 -Port 4010 -Token my-secret -Ke
 - The helper compiles a small piece of C# at start (`Add-Type`): the host that collects output and the debugger hook. This takes about half a second.
 - Stop on error uses `$ErrorActionPreference = 'Break'` in the session. Code that sets `$ErrorActionPreference` itself changes what stops.
 - One run at a time: a second `repl-eval` waits for the first, unless the first is stopped in the debugger.
-- Calls from several Lisp threads (0.3.0): `repl-concurrent-p` is true, replies come by id; debugger calls take turns in repl-protocol 0.11.0 (repl-protocol#60).
+- Calls from several Lisp threads (0.3.0): `repl-concurrent-p` is true, replies come by id; debugger calls take turns in repl-protocol 0.11.1 (repl-protocol#60).
 - Look-ups run none of the session's code (0.2.1). `describe`, `documentation`, `arglist`, `find-definitions`, `completions`, `apropos` and the inspector do not import modules: a command of a module that is not loaded is described from its file, parsed (`Module: Zmod (not loaded)`). `ScriptProperty` and `CodeProperty` values show as `<ScriptProperty, not evaluated>`. Objects of a class the session defined are not printed with their `ToString` or enumerated. Completion runs no argument completers and no `DynamicParam` block: an argument gets file names, and a member chain is followed only through plain properties. `repl-eval` is unchanged.
 - If PowerShell exits or is killed, waiting and later calls signal `repl-connection-error`, and the listener gets `:closed` with a reason, once (0.2.0, repl-protocol 0.6.0). `repl-disconnect` sends none.
 

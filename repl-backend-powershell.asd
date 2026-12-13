@@ -3,7 +3,7 @@
   :description "PowerShell backend for repl-protocol: a live PowerShell session (eval, debugger, inspector, look-up, trace)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "repl-protocol" "0.11.0")
+  :depends-on ((:version "repl-protocol" "0.11.1")
                (:version "process-protocol" "0.4.0")
                "json-protocol"
                "json-backend-jzon"
