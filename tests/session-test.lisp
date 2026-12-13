@@ -552,6 +552,91 @@
     (testing "what PowerShell cannot do refuses"
       (ok (signals (repl-xref conn :calls "Get-Plain") 'repl-not-supported)))))
 
+(deftest look-ups-run-no-code
+  (with-session (conn)
+    (with-temporary-directory (directory)
+      (let* ((marker (namestring (merge-pathnames "marker.txt" directory)))
+             (modules (merge-pathnames "modules/" directory))
+             (module (merge-pathnames "Zmod/Zmod.psm1" modules))
+             (write (format nil "Add-Content -Path ~A -Value" (quoted marker))))
+        (ensure-directories-exist module)
+        (write-file module (lines (format nil "~A 'module-loaded'" write)
+                                  "function Get-Zmark {"
+                                  "    <#"
+                                  "    .SYNOPSIS"
+                                  "    Marks z."
+                                  "    #>"
+                                  "    param($a)"
+                                  "    'z'"
+                                  "}"
+                                  "Export-ModuleMember -Function Get-Zmark"))
+        (repl-eval conn (lines (format nil "$env:PSModulePath = ~A + [IO.Path]::PathSeparator + $env:PSModulePath"
+                                       (quoted (namestring modules)))
+                               "$o = [pscustomobject]@{ plain = 1 }"
+                               (format nil "$o | Add-Member -MemberType ScriptProperty -Name Boom -Value { ~A 'script-property'; 'xx' }" write)
+                               (format nil "$o | Add-Member -MemberType AliasProperty -Name Bang -Value Boom")
+                               "function Add-Two($a, $b) { $a + $b }"
+                               (format nil "Register-ArgumentCompleter -CommandName Add-Two -ParameterName a -ScriptBlock { ~A 'arg-completer'; 'one' }" write)
+                               (format nil "Register-ArgumentCompleter -Native -CommandName zprog -ScriptBlock { ~A 'native-completer'; 'two' }" write)
+                               (format nil "function Attr { param([ArgumentCompleter({ ~A 'attr-completer'; 'q' })] $p) }" write)
+                               "function Dyn {"
+                               "    <#"
+                               "    .SYNOPSIS"
+                               "    Has dynamic parameters."
+                               "    #>"
+                               "    [CmdletBinding()]"
+                               "    param([int] $Size)"
+                               (format nil "    DynamicParam { ~A 'dynamic-param'; $null }" write)
+                               "    end { 1 }"
+                               "}"))
+        (flet ((ran ()
+                 "True when something wrote the marker since the last call; clears it."
+                 (prog1 (probe-file marker)
+                   (uiop:delete-file-if-exists marker))))
+          (testing "a module on PSModulePath is not loaded"
+            (ok (search "Zmod" (repl-describe conn "Get-Zmark")))
+            (ok (search "Marks z." (or (repl-documentation conn "Get-Zmark") "")))
+            (ok (search "-a" (repl-arglist conn "Get-Zmark")))
+            (let ((definition (first (repl-find-definitions conn "Get-Zmark"))))
+              (ok definition)
+              (ok (search "Zmod.psm1" (princ-to-string (source-location-file (xref-entry-location definition))))))
+            (ok (member "Get-Zmark" (repl-completions conn "Get-Zm") :test #'equal))
+            (ok (member "Get-Zmark" (repl-apropos conn "Get-Zm") :test #'equal))
+            (ok (equal (value (repl-eval conn "[bool](Get-Module Zmod)")) "$false") "still not loaded")
+            (ng (ran)))
+          (testing "ScriptProperty getters do not run"
+            (let ((text (repl-describe conn "$o")))
+              (ok (search "plain = 1" text))
+              (ok (search "not evaluated" text)))
+            (ok (member "Boom" (repl-completions conn "$o.Bo") :test #'equal))
+            (ok (member "Boom" (repl-completions conn "Add-Two -a $o.Bo") :test #'equal))
+            (ok (listp (repl-completions conn "$o.Boom.")))
+            (ok (listp (repl-completions conn "$o.Bang.Le")))
+            (let ((texts (mapcar #'inspector-part-text (inspector-view-parts (repl-inspect conn "$o")))))
+              (ok (find "not evaluated" texts :test #'search))
+              (ok (find "1" texts :test #'equal)))
+            (ng (ran)))
+          (testing "methods of a class the session defined do not run"
+            (repl-compile-string conn (format nil "class Kls { [int] $n = 3; [string] ToString() { ~A 'to-string'; return 'k' } }" write))
+            (repl-eval conn "$k = [Kls]::new()")
+            (ok (search "Kls" (repl-describe conn "$k")))
+            (ok (find "3" (mapcar #'inspector-part-text (inspector-view-parts (repl-inspect conn "$k"))) :test #'equal))
+            (ng (ran)))
+          (testing "argument completers and dynamic parameters do not run"
+            (ok (listp (repl-completions conn "Add-Two -a ")))
+            (ok (listp (repl-completions conn "Add-Two ")))
+            (ok (listp (repl-completions conn "zprog ")))
+            (ok (listp (repl-completions conn "Attr -p ")))
+            (ok (member "-a" (repl-completions conn "Add-Two -") :test #'equal))
+            (ok (member "-Size" (repl-completions conn "Dyn -S") :test #'equal))
+            (ok (search "-Size" (repl-arglist conn "Dyn")))
+            (ok (search "Function" (repl-describe conn "Dyn")))
+            (ok (search "Has dynamic parameters." (or (repl-documentation conn "Dyn") "")))
+            (ng (ran)))
+          (testing "evaluation still runs them"
+            (ok (equal (value (repl-eval conn "$o.Boom")) "'xx'"))
+            (ok (ran))))))))
+
 (deftest tracing
   (with-session (conn)
     (repl-eval conn "function Add-Two($a, $b = 1) { $a + $b }; function Get-Twice($x) { Add-Two $x -b $x }")
