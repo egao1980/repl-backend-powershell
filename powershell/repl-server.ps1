@@ -242,6 +242,68 @@ function Limit-ReplText([string]$text, [int]$max) {
     return $text
 }
 
+# --- look-ups run no session code
+#
+# A look-up (describe, inspect, completions, ...) reads values; it does not
+# run the session's code. So while one runs: ScriptProperty and CodeProperty
+# getters are not called, types the session defined are not printed or
+# enumerated, and modules are not auto-loaded.
+
+$script:LookUp = $false
+$script:UserAutoLoad = $null
+
+# True for a type the session made: a PowerShell class or an Add-Type type.
+# Their ToString, enumerators and (Add-Type) getters are the session's code.
+function Test-ReplSessionType($type) {
+    if ($null -eq $type) { return $false }
+    $assembly = $type.Assembly
+    if ($assembly.IsDynamic) { return $true }
+    $location = ''
+    try { $location = [string]$assembly.Location } catch { $location = '' }
+    -not $location
+}
+
+# True when reading MEMBER of OWNER runs no session code.
+function Test-ReplReadable($member, $owner, [int]$depth = 0) {
+    if (-not $script:LookUp) { return $true }
+    switch ([string]$member.MemberType) {
+        'NoteProperty' { return $true }
+        'Property' {
+            $type = $null
+            if ($null -ne $owner) { $type = $owner.psobject.BaseObject.GetType() }
+            # PowerShell classes have no getters of their own; Add-Type types may
+            return (-not (Test-ReplSessionType $type) -or $type.Assembly.IsDynamic)
+        }
+        'AliasProperty' {
+            if ($depth -ge 5 -or $null -eq $owner) { return $false }
+            $target = $owner.psobject.Members[$member.ReferencedMemberName]
+            return ($null -ne $target -and (Test-ReplReadable $target $owner ($depth + 1)))
+        }
+    }
+    $false
+}
+
+function Format-ReplSkipped($member) {
+    '<' + [string]$member.MemberType + ', not evaluated>'
+}
+
+# Module auto-loading off (on) for the session while a look-up runs.
+function Set-ReplAutoLoad([bool]$on) {
+    if (-not $on) {
+        if ($null -eq $script:UserAutoLoad) {
+            $variable = Get-Variable -Name PSModuleAutoLoadingPreference -Scope Global -ErrorAction SilentlyContinue
+            $script:UserAutoLoad = @{ had = [bool]$variable; value = $(if ($variable) { $variable.Value } else { $null }) }
+        }
+        $global:PSModuleAutoLoadingPreference = 'None'
+        return
+    }
+    $saved = $script:UserAutoLoad
+    if ($null -eq $saved) { return }
+    if ($saved.had) { $global:PSModuleAutoLoadingPreference = $saved.value }
+    else { Remove-Variable -Name PSModuleAutoLoadingPreference -Scope Global -Force -ErrorAction SilentlyContinue }
+    $script:UserAutoLoad = $null
+}
+
 # One line for a value: literals as PowerShell writes them, containers
 # shortened, other objects as [Type] text.
 function Format-ReplValue($value, [int]$depth = 0) {
@@ -260,6 +322,7 @@ function Format-ReplValue($value, [int]$depth = 0) {
     if ($o -is [datetime]) { return $o.ToString('yyyy-MM-dd HH:mm:ss', $Invariant) }
     if ($o -is [type]) { return '[' + $o.FullName + ']' }
     if ($o -is [scriptblock]) { return '{' + (Limit-ReplText $o.ToString() 120) + '}' }
+    if ($script:LookUp -and (Test-ReplSessionType $o.GetType())) { return '[' + $o.GetType().FullName + ']' }
     if ($o -is [System.Collections.IDictionary]) {
         if ($depth -ge 2) { return '@{...}' }
         $parts = [System.Collections.Generic.List[string]]::new()
@@ -277,7 +340,8 @@ function Format-ReplValue($value, [int]$depth = 0) {
         $n = 0
         foreach ($property in $value.psobject.Properties) {
             if ($n -ge 10) { $parts.Add('...'); break }
-            $parts.Add($property.Name + ' = ' + (Format-ReplValue $property.Value ($depth + 1)))
+            if (Test-ReplReadable $property $value) { $parts.Add($property.Name + ' = ' + (Format-ReplValue $property.Value ($depth + 1))) }
+            else { $parts.Add($property.Name + ' = ' + (Format-ReplSkipped $property)) }
             $n++
         }
         return '[pscustomobject]@{' + ($parts -join '; ') + '}'
@@ -579,11 +643,14 @@ function Get-ReplView($p) {
     $title = $type.Name + ': ' + (Limit-ReplText (Format-ReplValue $value) 80)
     & $addText ('Type: ' + $type.FullName + "`n")
     $limit = 100
+    # a type the session made shows its properties: its enumerator is its code
+    $own = $script:LookUp -and (Test-ReplSessionType $type)
     if ($o -is [string]) {
         & $addText ('Length: ' + $o.Length + "`n")
         & $addText ((Limit-ReplText $o 2000) + "`n")
     }
     elseif ($type.IsPrimitive -or $o -is [decimal] -or $o -is [enum]) { }
+    elseif ($own) { Add-ReplProperties $value $addText $addValue $limit }
     elseif ($o -is [System.Collections.IDictionary]) {
         & $addText ('Entries: ' + $o.Count + "`n")
         $n = 0
@@ -610,20 +677,25 @@ function Get-ReplView($p) {
             $n++
         }
     }
-    else {
-        $n = 0
-        foreach ($property in $value.psobject.Properties) {
-            if ($n -ge $limit) { & $addText "... more`n"; break }
-            & $addText ($property.Name + ' = ')
+    else { Add-ReplProperties $value $addText $addValue $limit }
+    @{ title = $title; parts = $parts; objects = $objects }
+}
+
+function Add-ReplProperties($value, $addText, $addValue, [int]$limit) {
+    $n = 0
+    foreach ($property in $value.psobject.Properties) {
+        if ($n -ge $limit) { & $addText "... more`n"; break }
+        & $addText ($property.Name + ' = ')
+        if (-not (Test-ReplReadable $property $value)) { & $addText (Format-ReplSkipped $property) }
+        else {
             $got = $false
             $propertyValue = $null
             try { $propertyValue = $property.Value; $got = $true } catch { & $addText ('<' + $_.Exception.Message + '>') }
             if ($got) { & $addValue $propertyValue }
-            & $addText "`n"
-            $n++
         }
+        & $addText "`n"
+        $n++
     }
-    @{ title = $title; parts = $parts; objects = $objects }
 }
 
 # --- look-up
@@ -679,6 +751,118 @@ function Get-ReplPlace($command) {
     @{ file = $file; line = $null; snippet = $null }
 }
 
+# The AST of a function's own body (not our trace wrapper), else $null.
+function Get-ReplFunctionAst($command) {
+    if ($command.CommandType -ne 'Function' -and $command.CommandType -ne 'Filter') { return $null }
+    $body = Get-ReplBody $command
+    if (-not $body -or -not $body.Ast) { return $null }
+    $body.Ast
+}
+
+# True for a function with a DynamicParam block: its parameters, syntax and
+# help run that block, so look-ups read its param block instead.
+function Test-ReplDynamic($ast) {
+    if (-not $ast) { return $false }
+    $block = $ast
+    if ($ast -is [System.Management.Automation.Language.FunctionDefinitionAst]) { $block = $ast.Body }
+    [bool]$block.DynamicParamBlock
+}
+
+function Get-ReplStaticParameters($ast) {
+    if ($ast -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+        if ($ast.Parameters) { return @($ast.Parameters) }
+        $ast = $ast.Body
+    }
+    if ($ast.ParamBlock) { return @($ast.ParamBlock.Parameters) }
+    @()
+}
+
+# NAME [-P <Type>] ... from the param block: nothing runs.
+function Format-ReplStaticSyntax([string]$name, $ast) {
+    $parts = [System.Collections.Generic.List[string]]::new()
+    $parts.Add($name)
+    foreach ($parameter in (Get-ReplStaticParameters $ast)) {
+        $text = '-' + $parameter.Name.VariablePath.UserPath
+        $type = $parameter.StaticType
+        if ($type -and $type -ne [System.Management.Automation.SwitchParameter]) { $text = $text + ' <' + $type.Name + '>' }
+        $parts.Add('[' + $text + ']')
+    }
+    $parts -join ' '
+}
+
+# Comment-based help read from the AST.
+function Format-ReplAstHelp($ast) {
+    $definition = $ast
+    if ($definition -isnot [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $definition.Parent -is [System.Management.Automation.Language.FunctionDefinitionAst]) { $definition = $definition.Parent }
+    if ($definition -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { return $null }
+    $help = $definition.GetHelpContent()
+    if (-not $help) { return $null }
+    $synopsis = ([string]$help.Synopsis).Trim()
+    $description = ([string]$help.Description).Trim()
+    if (-not $synopsis) { $synopsis = $description; $description = '' }
+    if (-not $synopsis) { return $null }
+    if ($description -and $description -ne $synopsis) { return $synopsis + "`n`n" + $description }
+    $synopsis
+}
+
+# A command of a module that is not loaded. A wildcard search finds it and
+# does not import the module; the session's own setting decides, as it would.
+function Find-ReplUnloaded([string]$name) {
+    if (-not $name -or [System.Management.Automation.WildcardPattern]::ContainsWildcardCharacters($name)) { return $null }
+    $last = $name[$name.Length - 1]
+    if ('`[]*?'.IndexOf($last) -ge 0) { return $null }
+    $pattern = [System.Management.Automation.WildcardPattern]::Escape($name.Substring(0, $name.Length - 1)) + '[' + $last + ']'
+    $off = $null -ne $script:UserAutoLoad
+    if ($off) { $saved = $script:UserAutoLoad; Set-ReplAutoLoad $true }
+    try {
+        foreach ($command in (Get-Command -Name $pattern -CommandType Function, Filter, Cmdlet -ErrorAction SilentlyContinue)) {
+            if ($command.Name -eq $name -and $command.Module -and -not (Get-Module -Name $command.Module.Name)) { return $command }
+        }
+    }
+    finally { if ($off) { Set-ReplAutoLoad $false; $script:UserAutoLoad = $saved } }
+    $null
+}
+
+# The script file of an unloaded module: its .psm1, or a manifest's root module.
+function Get-ReplModuleScript($module) {
+    $path = [string]$module.Path
+    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    $extension = [System.IO.Path]::GetExtension($path)
+    if ($extension -eq '.psm1' -or $extension -eq '.ps1') { return $path }
+    if ($extension -ne '.psd1') { return $null }
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null)
+    $table = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.HashtableAst] }, $false)
+    if (-not $table) { return $null }
+    foreach ($pair in $table.KeyValuePairs) {
+        $key = [string]$pair.Item1.SafeGetValue()
+        if ($key -eq 'RootModule' -or $key -eq 'ModuleToProcess') {
+            $root = $null
+            try { $root = [string]$pair.Item2.SafeGetValue() } catch { $root = $null }
+            if ($root -and [System.IO.Path]::GetExtension($root) -eq '.psm1') {
+                $file = Join-Path (Split-Path -Parent $path) $root
+                if (Test-Path -LiteralPath $file -PathType Leaf) { return $file }
+            }
+        }
+    }
+    $null
+}
+
+# The definition of an unloaded module's function, parsed, not run.
+function Get-ReplUnloadedAst($command) {
+    if ($command.CommandType -ne 'Function' -and $command.CommandType -ne 'Filter') { return $null }
+    $file = Get-ReplModuleScript $command.Module
+    if (-not $file) { return $null }
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
+    $name = [string]$command.Name
+    $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+}
+
+function Get-ReplUnloadedPlace($command, $ast) {
+    if ($ast) { return @{ file = [string]$ast.Extent.File; line = $ast.Extent.StartLineNumber; snippet = ($ast.Extent.Text -split "`r?`n")[0] } }
+    @{ file = [string]$command.Module.Path; line = $null; snippet = $null }
+}
+
 function Get-ReplDescribe($p) {
     $name = [string]$p.name
     if ($name.StartsWith('$')) {
@@ -689,14 +873,26 @@ function Get-ReplDescribe($p) {
         return @{ text = ($name + ': Variable [' + $type + '] = ' + (Limit-ReplText (Format-ReplValue $variable.Value) 300)) }
     }
     $command = Resolve-ReplCommand $name (Get-ReplModule $p.context)
-    if (-not $command) { throw "No command or variable named $name" }
     $lines = [System.Collections.Generic.List[string]]::new()
+    if (-not $command) {
+        $unloaded = Find-ReplUnloaded $name
+        if (-not $unloaded) { throw "No command or variable named $name" }
+        $ast = Get-ReplUnloadedAst $unloaded
+        $lines.Add($unloaded.Name + ': ' + $unloaded.CommandType)
+        $lines.Add('Module: ' + $unloaded.Module.Name + ' (not loaded)')
+        if ($ast) { $lines.Add('Syntax: ' + (Format-ReplStaticSyntax $unloaded.Name $ast)) }
+        $place = Get-ReplUnloadedPlace $unloaded $ast
+        if ($place.line) { $lines.Add('Source: ' + $place.file + ':' + $place.line) } elseif ($place.file) { $lines.Add('Source: ' + $place.file) }
+        return @{ text = ($lines -join "`n") }
+    }
     $lines.Add($command.Name + ': ' + $command.CommandType)
     $target = Get-ReplTarget $command
     if (-not [object]::ReferenceEquals($target, $command)) { $lines.Add('Resolves to: ' + $target.Name + ' (' + $target.CommandType + ')') }
     if ($target.ModuleName) { $lines.Add('Module: ' + $target.ModuleName) }
+    $ast = Get-ReplFunctionAst $target
     $syntax = ''
-    try { $syntax = ((Get-Command -Name $target.Name -Syntax -ErrorAction SilentlyContinue | Out-String).Trim()) } catch { $syntax = '' }
+    if (Test-ReplDynamic $ast) { $syntax = Format-ReplStaticSyntax $target.Name $ast }
+    else { try { $syntax = ((Get-Command -Name $target.Name -Syntax -ErrorAction SilentlyContinue | Out-String).Trim()) } catch { $syntax = '' } }
     if ($syntax) { $lines.Add('Syntax: ' + $syntax) }
     $place = Get-ReplPlace $target
     if ($place.file) {
@@ -711,6 +907,16 @@ function Get-ReplDescribe($p) {
 function Get-ReplDocumentation($p) {
     $name = [string]$p.name
     $command = Get-ReplTarget (Resolve-ReplCommand $name (Get-ReplModule $p.context))
+    if (-not $command) {
+        $unloaded = Find-ReplUnloaded $name
+        if ($unloaded) {
+            $ast = Get-ReplUnloadedAst $unloaded
+            if ($ast) { return @{ text = (Format-ReplAstHelp $ast) } }
+            return @{ text = $null }
+        }
+    }
+    $ast = Get-ReplFunctionAst $command
+    if (Test-ReplDynamic $ast) { return @{ text = (Format-ReplAstHelp $ast) } }
     $help = $null
     try { $help = Get-Help -Name $name -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { $help = $null }
     if ($null -eq $help) { return @{ text = $null } }
@@ -730,8 +936,18 @@ function Get-ReplDocumentation($p) {
 function Get-ReplArglist($p) {
     $name = [string]$p.name
     $command = Resolve-ReplCommand $name (Get-ReplModule $p.context)
-    if (-not $command) { throw "No command named $name" }
+    if (-not $command) {
+        $unloaded = Find-ReplUnloaded $name
+        if ($unloaded) {
+            $ast = Get-ReplUnloadedAst $unloaded
+            if ($ast) { return @{ text = (Format-ReplStaticSyntax $unloaded.Name $ast) } }
+            throw ("$name is in module " + $unloaded.Module.Name + ', which is not loaded')
+        }
+        throw "No command named $name"
+    }
     $target = Get-ReplTarget $command
+    $ast = Get-ReplFunctionAst $target
+    if (Test-ReplDynamic $ast) { return @{ text = (Format-ReplStaticSyntax $target.Name $ast) } }
     if ($target.CommandType -eq 'Function' -or $target.CommandType -eq 'Filter' -or $target.CommandType -eq 'Cmdlet') {
         $sets = [System.Collections.Generic.List[string]]::new()
         foreach ($set in $target.ParameterSets) { $sets.Add($target.Name + ' ' + $set.ToString()) }
@@ -740,13 +956,166 @@ function Get-ReplArglist($p) {
     @{ text = ((Get-Command -Name $target.Name -Syntax | Out-String).Trim()) }
 }
 
+# --- completions
+#
+# CompleteInput runs argument completers (registered or [ArgumentCompleter]),
+# DynamicParam blocks and getters along a member chain. So it gets only the
+# input where it runs none of those: command names, variables, types, the
+# members of a value we reach ourselves, and parameter names.
+
+$CompletionSentinel = 'ReplZq'
+
+# What kind of completion PREFIX asks for.
+function Get-ReplCompletionPlan([string]$prefix) {
+    $probe = $prefix + $CompletionSentinel
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($probe, [ref]$null, [ref]$null)
+    $end = $probe.Length
+    $node = $null
+    foreach ($candidate in $ast.FindAll({ param($n) $n.Extent.EndOffset -eq $end -and $n.Extent.StartOffset -lt $end }, $true)) {
+        if ($null -eq $node -or ($candidate.Extent.EndOffset - $candidate.Extent.StartOffset) -lt ($node.Extent.EndOffset - $node.Extent.StartOffset)) { $node = $candidate }
+    }
+    if ($null -eq $node) { return @{ kind = 'input' } }
+    $word = $node.Extent.Text
+    if ($word.EndsWith($CompletionSentinel)) { $word = $word.Substring(0, $word.Length - $CompletionSentinel.Length) }
+    $parent = $node.Parent
+    if ($parent -is [System.Management.Automation.Language.MemberExpressionAst] -and [object]::ReferenceEquals($parent.Member, $node)) {
+        return @{ kind = 'member'; target = $parent.Expression; static = [bool]$parent.Static; word = $word }
+    }
+    $element = $node
+    $command = $node
+    while ($command -and $command -isnot [System.Management.Automation.Language.CommandAst]) {
+        $element = $command
+        $command = $command.Parent
+    }
+    if (-not $command) { return @{ kind = 'input' } }
+    if ($command -is [System.Management.Automation.Language.CommandAst] -and $command.CommandElements.Count -and
+        [object]::ReferenceEquals($command.CommandElements[0], $element)) { return @{ kind = 'input' } }
+    if ($node -is [System.Management.Automation.Language.CommandParameterAst]) { return @{ kind = 'parameter'; command = $command; word = $word } }
+    if ($node -is [System.Management.Automation.Language.VariableExpressionAst]) { return @{ kind = 'input' } }
+    @{ kind = 'path'; word = $word }
+}
+
+# The value EXPRESSION stands for, read without running code: variables,
+# constants, members that are safe to read, constant indexes. → @{ ok; value }
+function Get-ReplSafeValue($expression, [int]$depth = 0) {
+    $no = @{ ok = $false }
+    if ($depth -gt 20) { return $no }
+    if ($expression -is [System.Management.Automation.Language.VariableExpressionAst]) {
+        $path = $expression.VariablePath
+        if ($expression.Splatted -or -not ($path.IsUnqualified -or $path.IsGlobal -or $path.IsScript -or $path.IsLocal)) { return $no }
+        $variableName = $path.UserPath
+        if (-not $path.IsUnqualified) { $variableName = $variableName.Substring($variableName.IndexOf(':') + 1) }
+        $variable = Get-Variable -Name $variableName -Scope Global -ErrorAction SilentlyContinue
+        if (-not $variable) { return $no }
+        return @{ ok = $true; value = $variable.Value }
+    }
+    if ($expression -is [System.Management.Automation.Language.ConstantExpressionAst]) { return @{ ok = $true; value = $expression.Value } }
+    if ($expression -is [System.Management.Automation.Language.ParenExpressionAst]) {
+        $pipeline = $expression.Pipeline
+        if ($pipeline -is [System.Management.Automation.Language.PipelineAst] -and $pipeline.PipelineElements.Count -eq 1 -and
+            $pipeline.PipelineElements[0] -is [System.Management.Automation.Language.CommandExpressionAst]) {
+            return (Get-ReplSafeValue $pipeline.PipelineElements[0].Expression ($depth + 1))
+        }
+        return $no
+    }
+    if ($expression -is [System.Management.Automation.Language.MemberExpressionAst] -and
+        $expression -isnot [System.Management.Automation.Language.InvokeMemberExpressionAst]) {
+        if ($expression.Member -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { return $no }
+        $name = $expression.Member.Value
+        if ($expression.Static) {
+            if ($expression.Expression -isnot [System.Management.Automation.Language.TypeExpressionAst]) { return $no }
+            $type = $expression.Expression.TypeName.GetReflectionType()
+            if (-not $type -or (Test-ReplSessionType $type)) { return $no }
+            $flags = [System.Reflection.BindingFlags]'Public, Static, IgnoreCase'
+            $field = $type.GetField($name, $flags)
+            if ($field) { return @{ ok = $true; value = $field.GetValue($null) } }
+            $property = $null
+            try { $property = $type.GetProperty($name, $flags) } catch { $property = $null }
+            if ($property -and $property.GetIndexParameters().Count -eq 0) { return @{ ok = $true; value = $property.GetValue($null) } }
+            return $no
+        }
+        $owner = Get-ReplSafeValue $expression.Expression ($depth + 1)
+        if (-not $owner.ok -or $null -eq $owner.value) { return $no }
+        $value = $owner.value
+        $base = $value.psobject.BaseObject
+        if ($base -is [System.Collections.IDictionary] -and -not (Test-ReplSessionType $base.GetType()) -and $base.Contains($name)) {
+            return @{ ok = $true; value = $base[$name] }
+        }
+        $member = $value.psobject.Properties[$name]
+        if (-not $member -or -not (Test-ReplReadable $member $value)) { return $no }
+        return @{ ok = $true; value = $member.Value }
+    }
+    if ($expression -is [System.Management.Automation.Language.IndexExpressionAst]) {
+        $owner = Get-ReplSafeValue $expression.Target ($depth + 1)
+        if (-not $owner.ok -or $null -eq $owner.value -or $expression.Index -isnot [System.Management.Automation.Language.ConstantExpressionAst]) { return $no }
+        $base = $owner.value.psobject.BaseObject
+        $index = $expression.Index.Value
+        if (Test-ReplSessionType $base.GetType()) { return $no }
+        if ($base -is [array] -and $index -is [int]) {
+            if ($index -lt 0) { $index = $base.Length + $index }
+            if ($index -ge 0 -and $index -lt $base.Length) { return @{ ok = $true; value = $base[$index] } }
+            return $no
+        }
+        if ($base -is [System.Collections.IDictionary] -and $base.Contains($index)) { return @{ ok = $true; value = $base[$index] } }
+        return $no
+    }
+    $no
+}
+
+function Get-ReplMemberCompletions([string]$prefix, $plan) {
+    $target = $plan.target
+    # members of a variable or a type: listed, nothing read ($_ in a script block too)
+    if ($target -is [System.Management.Automation.Language.VariableExpressionAst] -or
+        ($plan.static -and $target -is [System.Management.Automation.Language.TypeExpressionAst])) {
+        return [System.Management.Automation.CommandCompletion]::CompleteInput($prefix, $prefix.Length, $null).CompletionMatches
+    }
+    $reached = Get-ReplSafeValue $target
+    if (-not $reached.ok) { return @() }
+    # the members of the value, through a variable of ours: no getter runs
+    $separator = '.'
+    if ($plan.static) { $separator = '::' }
+    $text = '$global:__replCompletionTarget' + $separator + $plan.word
+    Set-Variable -Name __replCompletionTarget -Scope Global -Value $reached.value
+    try { [System.Management.Automation.CommandCompletion]::CompleteInput($text, $text.Length, $null).CompletionMatches }
+    finally { Remove-Variable -Name __replCompletionTarget -Scope Global -Force -ErrorAction SilentlyContinue }
+}
+
+function Get-ReplParameterCompletions([string]$prefix, $plan) {
+    Set-ReplAutoLoad $false
+    try {
+        $name = $plan.command.GetCommandName()
+        $command = $null
+        if ($name) { $command = Get-ReplTarget (Resolve-ReplCommand $name $null) }
+        $ast = Get-ReplFunctionAst $command
+        if (Test-ReplDynamic $ast) {
+            $word = $plan.word.TrimStart('-')
+            $names = [System.Collections.Generic.List[string]]::new()
+            foreach ($parameter in (Get-ReplStaticParameters $ast)) {
+                $parameterName = $parameter.Name.VariablePath.UserPath
+                if ($parameterName.StartsWith($word, [System.StringComparison]::OrdinalIgnoreCase)) { $names.Add('-' + $parameterName) }
+            }
+            return , $names
+        }
+        if (-not $command) { return @() }
+        [System.Management.Automation.CommandCompletion]::CompleteInput($prefix, $prefix.Length, $null).CompletionMatches
+    }
+    finally { Set-ReplAutoLoad $true }
+}
+
 function Get-ReplCompletions($p) {
     $prefix = [string]$p.prefix
     $found = [System.Collections.Generic.List[string]]::new()
-    $completion = [System.Management.Automation.CommandCompletion]::CompleteInput($prefix, $prefix.Length, $null)
-    foreach ($match in $completion.CompletionMatches) {
+    $plan = Get-ReplCompletionPlan $prefix
+    $results = @()
+    switch ($plan.kind) {
+        'member' { $results = Get-ReplMemberCompletions $prefix $plan }
+        'parameter' { $results = Get-ReplParameterCompletions $prefix $plan }
+        'path' { $results = [System.Management.Automation.CompletionCompleters]::CompleteFilename($plan.word) }
+        default { $results = [System.Management.Automation.CommandCompletion]::CompleteInput($prefix, $prefix.Length, $null).CompletionMatches }
+    }
+    foreach ($match in $results) {
         if ($found.Count -ge 300) { break }
-        $found.Add([string]$match.CompletionText)
+        if ($match -is [string]) { $found.Add($match) } else { $found.Add([string]$match.CompletionText) }
     }
     @{ names = $found }
 }
@@ -776,6 +1145,14 @@ function Get-ReplDefinitions($p) {
         $place = Get-ReplPlace $target
         $place.name = ([string]$target.CommandType).ToLowerInvariant() + ' ' + $target.Name
         $found.Add($place)
+    }
+    else {
+        $unloaded = Find-ReplUnloaded $name
+        if ($unloaded) {
+            $place = Get-ReplUnloadedPlace $unloaded (Get-ReplUnloadedAst $unloaded)
+            $place.name = ([string]$unloaded.CommandType).ToLowerInvariant() + ' ' + $unloaded.Name
+            $found.Add($place)
+        }
     }
     @{ definitions = $found }
 }
@@ -891,8 +1268,17 @@ function Get-ReplJobs {
     @{ jobs = @(Get-Job) }
 }
 
+$LookUpOps = @('stop-info', 'frame-locals', 'frame-variable', 'frame-source', 'view',
+    'describe', 'documentation', 'arglist', 'completions', 'apropos', 'find-definitions', 'macroexpand')
+# these resolve names exactly, which would import a module that has the name
+$NoAutoLoadOps = @('describe', 'documentation', 'arglist', 'find-definitions', 'macroexpand')
+
 function Invoke-ReplService($op, $p) {
+    $wasLookUp = $script:LookUp
+    $script:LookUp = ($LookUpOps -contains $op) -or ($op -eq 'render' -and $p.lookup)
+    $noAutoLoad = $NoAutoLoadOps -contains $op
     try {
+        if ($noAutoLoad) { Set-ReplAutoLoad $false }
         switch ($op) {
             'render' { Get-ReplRender $p }
             'context' { Get-ReplContext $p }
@@ -920,6 +1306,10 @@ function Invoke-ReplService($op, $p) {
     }
     catch {
         @{ error = [string]$_.Exception.Message; where = [string]$_.ScriptStackTrace }
+    }
+    finally {
+        if ($noAutoLoad) { Set-ReplAutoLoad $true }
+        $script:LookUp = $wasLookUp
     }
 }
 '@
@@ -965,6 +1355,8 @@ $setup = [powershell]::Create()
 $setup.Runspace = $UserRunspace
 [void]$setup.AddScript(@'
 param($source, $break)
+# what the service calls, loaded now: look-ups turn module auto-loading off
+Import-Module -Name Microsoft.PowerShell.Utility, Microsoft.PowerShell.Management
 $module = New-Object System.Management.Automation.PSModuleInfo($true)
 . $module ([scriptblock]::Create($source))
 if ($break) { $global:ErrorActionPreference = 'Break' }
@@ -1166,7 +1558,8 @@ function Start-Run($run) {
 # Print what the run produced since the last time. → the output text
 function Read-RunOutput($run) {
     $items = Get-Items $run.Output
-    $rendered = Invoke-Service 'render' @{ items = $items; start = $run.Consumed }
+    # an inspector's run (quiet) prints like a look-up: no getters run
+    $rendered = Invoke-Service 'render' @{ items = $items; start = $run.Consumed; lookup = [bool]$run.Quiet }
     $run.Consumed = $items.Count
     foreach ($value in $rendered.values) { $run.Values.Add([string]$value) }
     foreach ($object in $rendered.objects) { $run.Objects.Add($object) }
