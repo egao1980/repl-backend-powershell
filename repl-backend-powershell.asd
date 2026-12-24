@@ -22,7 +22,8 @@
   :in-order-to ((test-op (test-op "repl-backend-powershell/tests"))))
 
 (defsystem "repl-backend-powershell/tests"
-  :depends-on ("repl-backend-powershell" "repl-protocol/conformance" "process-backend-uiop" "rove"
+  :depends-on ("repl-backend-powershell" "repl-protocol/conformance" "process-backend-uiop" (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2")
                (:feature :sbcl (:require "sb-introspect")))
   :pathname "tests"
   :serial t
