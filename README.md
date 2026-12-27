@@ -29,6 +29,7 @@ The default command is `pwsh` when it is on `PATH`, else `powershell`. Another o
 - `eval-result-values` has one string per object the code gave. Strings, numbers, booleans, arrays, hashtables and `[pscustomobject]` print as PowerShell code (`'it''s'`, `3`, `$true`, `@(1, 2)`, `@{k = 1}`). Other objects print as `[Type.Name] text`.
 - The objects themselves stay in the helper under `eval-result-id`, for `repl-inspect-result`. The last 50 results are kept.
 - `eval-result-output` is what you would have seen on the screen, in order: `Write-Host`, warnings, verbose and information messages, error reports, `Out-Host`, formatted tables, and the stdout and stderr of native programs.
+- What the run wrote before a stop is the stop's `debugger-state-output` (0.4.0). It also goes to `repl-output`; the result after a restart has the rest.
 - A native program's stdout is output text. To get its lines as values, assign them or pipe them: `$lines = git status`, `git status | Select-Object -First 1`.
 - `Read-Host` and other prompts fail: nobody is there to type.
 - `exit` ends the run and keeps the session.
@@ -84,7 +85,7 @@ Windows PowerShell 5.1 has no way to break at an error with the frames alive. Th
 | `:macroexpand` | Aliases written out: `gci \| % Name` → `Get-ChildItem \| ForEach-Object Name`. A double-quoted string is expanded with its variables. A string with `$(…)` is refused, because expanding it would run code. | yes | yes |
 | `:trace-function` `:trace-values` | `repl-trace conn "Get-Thing"` wraps the command. Each call and each return is a `:trace` event: `0: Get-Thing 4 -b 4`, `0: Get-Thing returned 8`. Nested calls are indented. Cmdlets can be traced too. `repl-untrace` puts the original back. | yes | yes |
 | `:trace-all` | `repl-trace conn :all` is `Set-PSDebug -Trace 1`: every line that runs is a `:trace` event. | yes | yes |
-| `:threads` `:kill-thread` | `repl-list-threads` lists the runspaces of the process and the session's jobs. `repl-kill-thread` stops a job. | yes | yes |
+| `:threads` `:kill-thread` | `repl-list-threads` lists the runspaces of the process and the session's jobs. `repl-kill-thread` stops a job, which stays in the list as `Stopped`, as in `Get-Job`. | yes | yes |
 
 Not there, because PowerShell has no such thing: `:restarts` beyond `ABORT` and `CONTINUE`, `:restart-frame`, `:return-from-frame`, `:patch-live-frame`, `:inspect-actions`, `:xref`, `:channels`. `:redefine-class-in-place` is left out too: a class defined again is a new type, and old instances keep the old methods.
 

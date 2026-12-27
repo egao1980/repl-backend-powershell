@@ -32,9 +32,9 @@
                                                "}" ""))
                        (list (uiop:native-namestring file) "Get-ConformanceUnit" "unit-loaded"
                              "Get-ConformanceUnit")))
-        :redefine '("function Get-ConformanceR { 'one' }" "function Get-ConformanceR { 'two' }"
+        :redefine '("function Get-ConformanceR($n) { 'one' }" "function Get-ConformanceR($n) { 'two' }"
                     "Get-ConformanceR" "one" "two")
-        :bad-code "function Get-ConformanceB { ("
+        :bad-code '("function Get-ConformanceB { (" 1)
         ;; frame 0 of the :error stop is Get-ConformanceE, where $n is 1
         :frame-eval '("$n + 41" "42")
         :step (lines "function Get-ConformanceStep($x) {"
@@ -56,7 +56,29 @@
         (lambda (i)
           (list (format nil "Write-Host 'c~D-out'; ~D * 7" i i)
                 (format nil "~D" (* i 7))
-                (format nil "c~D-out" i))))
+                (format nil "c~D-out" i)))
+        :trace-values
+        '("Get-ConformanceR" "Get-ConformanceR 4" "Get-ConformanceR 4" "returned 'two'")
+        :compile-file
+        (lambda (conn directory)
+          (declare (ignore conn))
+          (let ((file (merge-pathnames "ConformanceFile.psm1" directory)))
+            (write-file file (lines "function Get-ConformanceFile { 'from-file' }" ""))
+            (list file "Get-ConformanceFile" "from-file")))
+        :reload-unit
+        (lambda (conn directory version)
+          (declare (ignore conn))
+          (let ((file (merge-pathnames "ConformanceReload.psm1" directory)))
+            (write-file file (lines (format nil "function Get-ConformanceReload { 'version-~D' }" version) ""))
+            (list (uiop:native-namestring file) "Get-ConformanceReload" (format nil "version-~D" version))))
+        :inspect-result
+        '("@(1, 2, 3)" "Int32: 1")
+        :eval-while-stopped
+        '("6 * 7" "42")
+        :continue
+        '("Wait-Debugger; 'went-on'" "CONTINUE" "went-on")
+        :output-before-stop
+        '("Write-Host 'half'; throw 'no'" "half"))
   "Phrases for a PowerShell session.")
 
 (defparameter *base-capabilities*
