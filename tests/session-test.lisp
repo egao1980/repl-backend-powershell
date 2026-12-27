@@ -776,7 +776,7 @@
                (process (connection-process conn))
                (log (connection-log-file conn)))
           (ok (process-protocol:alive-p process))
-          (ok (probe-file log))
+          (ok (search "compiling the bridge" (uiop:read-file-string log)) "it holds the stages of the start")
           (repl-eval conn "$x = 1")
           (repl-disconnect conn :kill t)
           (ok (not (process-protocol:alive-p process)))
@@ -803,6 +803,18 @@
                                (fail "no error"))
             (repl-spawn-error (e)
               (ok (search "no-such-repl-server.ps1" (repl-spawn-error-log e)))))))
+      (testing "a helper that gets stuck: the error says how far it came"
+        (with-temporary-directory (directory)
+          (let ((*server-script* (merge-pathnames "stuck.ps1" directory)))
+            (with-open-file (out *server-script* :direction :output)
+              (write-string "[Console]::Out.WriteLine('half way'); [Console]::Out.Flush(); Start-Sleep 300" out))
+            (handler-case (progn (repl-disconnect (repl-spawn (make-powershell-backend
+                                                               :command *powershell-command*)
+                                                              :timeout 8)
+                                                  :kill t)
+                            (fail "no error"))
+              (repl-spawn-error (e)
+                (ok (search "half way" (repl-spawn-error-log e))))))))
       (testing "attach to a kept helper with its token; the session survives the client"
         (with-temporary-directory (directory)
           (let* ((port-file (merge-pathnames "port" directory))

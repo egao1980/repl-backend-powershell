@@ -108,7 +108,7 @@ pwsh -NoProfile -File powershell/repl-server.ps1 -Port 4010 -Token my-secret -Ke
 - `-Keep` keeps the helper and its session when a client leaves. Without it the helper exits with its client.
 - Without `-Token` the helper makes one. `-PortFile path` writes `PORT TOKEN` to a file only you can read.
 - The token can also come from the `REPL_SERVER_TOKEN` environment variable.
-- `REPL_SERVER_DEBUG=1` makes the helper log what it does to stderr. A spawned helper's own output goes to `connection-log-file`.
+- `REPL_SERVER_DEBUG=1` makes the helper log what it does to stderr. A spawned helper's own output goes to `connection-log-file`. It names the stages of the start, and `repl-spawn-error-log` holds it when the start ran out of `:timeout`: an empty log means PowerShell itself never got to the helper.
 
 ## Good to know
 

@@ -35,10 +35,16 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ServerVersion = '0.1.0'
 
+# How far the start got, for the log a failed spawn shows.
+function Write-Stage([string]$text) {
+    [Console]::Out.WriteLine("repl-server: $text")
+    [Console]::Out.Flush()
+}
+
 # ---------------------------------------------------------------------------
 # C#: what must not run as script (other threads, the host, the stop handler)
 
-Add-Type -TypeDefinition @'
+$BridgeSource = @'
 using System;
 using System.Collections;
 using System.Collections.Concurrent;
@@ -225,6 +231,19 @@ namespace ReplServer
     }
 }
 '@
+
+Write-Stage 'compiling the bridge'
+if ($PSVersionTable.PSVersion.Major -ge 7) {
+    # Without a list, PowerShell 7 reads some 160 reference assemblies: about a
+    # second more on a disk that has not cached them.
+    $references = 'System.Runtime', 'System.Collections', 'System.Collections.Concurrent',
+        'System.Collections.NonGeneric', 'System.Diagnostics.StackTrace', 'System.ObjectModel',
+        'System.Text.Encoding.Extensions', 'System.Threading', 'System.Threading.Thread',
+        'System.Management.Automation'
+    try { Add-Type -TypeDefinition $BridgeSource -ReferencedAssemblies $references }
+    catch { Add-Type -TypeDefinition $BridgeSource }   # a .NET that splits them differently
+}
+else { Add-Type -TypeDefinition $BridgeSource }
 
 # ---------------------------------------------------------------------------
 # The service: code of ours that runs inside the session's runspace, in a
@@ -1341,6 +1360,7 @@ finally {
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 $Core = $PSVersionTable.PSVersion.Major -ge 7
 
+Write-Stage 'opening the session'
 $sessionState = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
 $SessionHost = [ReplServer.SessionHost]::new($Bridge)
 $UserRunspace = [runspacefactory]::CreateRunspace($SessionHost, $sessionState)
